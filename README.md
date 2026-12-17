@@ -1,6 +1,6 @@
 # Garment ERP Backend
 
-A Node.js/Express REST API backend for a garment manufacturing and export ERP system, run for two companies in one database (SM Enterprises and Mahindra Gupta & Company). It covers master data (products, brands, buyers, suppliers, jobbers, agents), brand projections and material planning, purchasing (POs, GRNs, quality control, returns, debit notes), lot-wise stock, material issue and production, order allocation and dispatch, proforma / final invoices, barcodes, export documents, reports with Excel import/export, and role-based user management.
+A Node.js/Express REST API backend for a garment manufacturing and export ERP system, run for two companies in one database (SM Trimcraft Pvt. Ltd. and Mahindra Gupta & Company). It covers master data (products, brands, buyers, suppliers, jobbers, agents), brand projections and material planning, purchasing (POs, GRNs, quality control, returns, debit notes), lot-wise stock, material issue and production, order allocation and dispatch, proforma / final invoices, barcodes, export documents, reports with Excel import/export, and role-based user management.
 
 ## Tech Stack
 

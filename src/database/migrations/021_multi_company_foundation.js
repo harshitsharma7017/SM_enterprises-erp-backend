@@ -1,9 +1,9 @@
 /**
  * Multi-company foundation — one application / one database serving
- * SM Enterprises and Mahindra Gupta & Company.
+ * SM Trimcraft Pvt. Ltd. and Mahindra Gupta & Company.
  *
  * 1. Creates `companies` and seeds exactly the two client companies with
- *    stable ids/codes: 1 = SME (SM Enterprises), 2 = MGC (Mahindra Gupta &
+ *    stable ids/codes: 1 = SME (SM Trimcraft Pvt. Ltd.), 2 = MGC (Mahindra Gupta &
  *    Company).
  *
  * 2. Adds a nullable `company_id` (FK -> companies.id, ON DELETE RESTRICT,
@@ -31,7 +31,7 @@
  */
 
 const COMPANIES = [
-  { id: 1, code: 'SME', name: 'SM Enterprises', short_name: 'SM Enterprises' },
+  { id: 1, code: 'SME', name: 'SM Trimcraft Pvt. Ltd.', short_name: 'SM Trimcraft Pvt. Ltd.' },
   { id: 2, code: 'MGC', name: 'Mahindra Gupta & Company', short_name: 'Mahindra Gupta & Co.' },
 ];
 

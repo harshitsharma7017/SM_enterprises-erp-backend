@@ -10,7 +10,7 @@
  *
  * 2. `material_types` — company-owned product/material groups. Seeded with
  *    the groups named in the client requirements:
- *      SM Enterprises (1):           Pocketing, Waistband, Elastic,
+ *      SM Trimcraft Pvt. Ltd. (1):           Pocketing, Waistband, Elastic,
  *                                    Silicon Badge, Metal Badge
  *      Mahindra Gupta & Company (2): Drawcord, Silicon Printing,
  *                                    Normal Printing, Other Printing
