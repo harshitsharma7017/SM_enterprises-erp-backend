@@ -158,26 +158,6 @@ export const orderFulfilmentRepository = {
     return rows;
   },
 
-  /** Per order: lines, lines with production allocated, lines fully produced (for the list). */
-  findSummaries: async (ocIds) => {
-    if (ocIds.length === 0) return [];
-    const [rows] = await pool.query(`
-      SELECT oci.order_confirmation_id,
-             COUNT(*) AS items_count,
-             SUM(CASE WHEN COALESCE(al.allocated, 0) > 0 THEN 1 ELSE 0 END) AS allocated_items_count,
-             SUM(CASE WHEN oci.qty > 0 AND COALESCE(al.allocated, 0) >= oci.qty THEN 1 ELSE 0 END) AS produced_items_count,
-             SUM(CASE WHEN oci.product_id IS NOT NULL AND oci.qty > 0 THEN 1 ELSE 0 END) AS trackable_items_count,
-             SUM(CASE WHEN oci.product_id IS NOT NULL AND oci.qty > 0 AND COALESCE(dp.dispatched, 0) >= oci.qty THEN 1 ELSE 0 END) AS fulfilled_items_count,
-             SUM(CASE WHEN COALESCE(dp.dispatched, 0) > 0 THEN 1 ELSE 0 END) AS dispatched_items_count
-      FROM order_confirmation_items oci
-      LEFT JOIN (${ACTIVE_ALLOCATED_BY_ITEM}) al ON al.order_confirmation_item_id = oci.id
-      LEFT JOIN (${DISPATCHED_BY_ITEM}) dp ON dp.order_confirmation_item_id = oci.id
-      WHERE oci.order_confirmation_id IN (?)
-      GROUP BY oci.order_confirmation_id
-    `, [ocIds]);
-    return rows;
-  },
-
   lockOrder: async (connection, id) => {
     const [rows] = await connection.query('SELECT * FROM order_confirmations WHERE id = ? AND deleted_at IS NULL FOR UPDATE', [id]);
     return rows[0] || null;

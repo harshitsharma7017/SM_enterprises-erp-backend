@@ -68,7 +68,7 @@ const supplierParty = async (supplierId, title) => {
   };
 };
 
-const buyerParty = async (buyerId, title) => {
+export const buyerParty = async (buyerId, title) => {
   if (!buyerId) return null;
   const [[b]] = await pool.query(`
     SELECT b.company_name, b.name_on_export_invoice, b.display_code, b.address, b.pincode, b.gst_vat_no,
@@ -143,7 +143,7 @@ export const operationalDocuments = {
         ],
         facts: [
           ['PO number', po.po_num], ['PO date', day(po.po_date)], ['Dispatch by', day(po.dispatch_date)], ['Status', po.status],
-          ['Order (contract)', po.oc_num], ['Material plan', po.material_plan_no], ['Confirmed', po.confirmed_at ? day(po.confirmed_at) : null],
+          ['Order (contract)', po.origin === 'direct' ? null : po.oc_num], ['Material plan', po.material_plan_no], ['Confirmed', po.confirmed_at ? day(po.confirmed_at) : null],
         ],
         table: {
           columns: [{ label: '#', width: 0.35, align: 'center' }, { label: 'Item', width: 3.6 }, { label: 'HSN', width: 0.9 }, { label: 'Quantity', width: 1.1, align: 'right' },

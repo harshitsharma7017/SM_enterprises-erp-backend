@@ -196,10 +196,10 @@ export const inwardEntryRepository = {
     return entry;
   },
 
-  /** Where the PO came from: OC, or plan/requirement/projection (for planning POs). */
+  /** Where the PO came from: an earlier order confirmation, or plan/requirement/projection (for planning POs). */
   getPoTrace: async (poId) => {
     const [[po]] = await pool.query(`
-      SELECT po.id, po.po_num, po.origin, po.status, po.order_confirmation_id, oc.oc_num,
+      SELECT po.id, po.po_num, po.origin, po.status, po.order_confirmation_id, IF(po.origin = 'direct', NULL, oc.oc_num) AS oc_num,
              po.material_plan_id, mp.plan_no
       FROM purchase_orders po
       LEFT JOIN order_confirmations oc ON oc.id = po.order_confirmation_id
@@ -243,7 +243,7 @@ export const inwardEntryRepository = {
   findEligiblePos: async (companyId) => {
     const [rows] = await pool.query(`
       SELECT po.id, po.po_num, po.origin, po.po_date, po.status, po.supplier_id,
-             s.company_name AS supplier_name, oc.oc_num, mp.plan_no AS material_plan_no,
+             s.company_name AS supplier_name, IF(po.origin = 'direct', NULL, oc.oc_num) AS oc_num, mp.plan_no AS material_plan_no,
              SUM(GREATEST(COALESCE(poi.ordered_quantity, poi.qty) - COALESCE(rcv.received_qty, 0) - COALESCE(dd.direct_qty, 0), 0)) AS pending_total,
              COUNT(poi.id) AS lines_count
       FROM purchase_orders po

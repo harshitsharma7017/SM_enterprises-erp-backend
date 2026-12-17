@@ -1,6 +1,7 @@
 import { pool } from '../../config/database.js';
 import { garmentPoRepository } from './garment-po.repository.js';
 import { purchaseOrderRepository } from './purchase-order.repository.js';
+import { orderConfirmationService } from '../order-confirmation/order-confirmation.service.js';
 import { companyScope } from '../../services/company-scope.service.js';
 import { numberSeriesService, financialYearFor } from '../../services/number-series.service.js';
 import { quantity } from '../../services/quantity.service.js';
@@ -40,7 +41,7 @@ const headerPayload = (data) => ({
 });
 
 /** Supplier must exist, be an active supplier-side party, and be the PO company's own or shared. */
-const checkSupplier = async (executor, supplierId, companyId, currentSupplierId = null) => {
+export const checkSupplier = async (executor, supplierId, companyId, currentSupplierId = null) => {
   const supplier = await garmentPoRepository.findSupplier(executor, supplierId);
   if (!supplier) throw rejected('Selected supplier does not exist.');
   if (!['supplier', 'both'].includes(supplier.party_type)) throw rejected(`${supplier.company_name} is not a supplier.`);
@@ -316,6 +317,11 @@ export const garmentPoService = {
         await checkSupplier(connection, existing.supplier_id, existing.company_id, existing.supplier_id);
         await checkLines(connection, existing, own.map((l) => ({ ...l, ordered_quantity: String(Number(l.ordered_quantity)) })), id);
       }
+      if (existing.origin === 'direct') {
+        const empty = own.findIndex((l) => Number(l.qty) <= 0);
+        if (empty >= 0) throw rejected(`Item ${empty + 1} has no quantity.`);
+        if (existing.order_confirmation_id) await orderConfirmationService.confirmForPo(connection, existing.order_confirmation_id, userId);
+      }
       await garmentPoRepository.setConfirmed(connection, id, userId);
     });
     return purchaseOrderRepository.findById(id);
@@ -334,6 +340,9 @@ export const garmentPoService = {
       }
       if (await garmentPoRepository.countDispatches(connection, id) > 0) {
         throw rejected('Direct dispatches exist for this purchase order, so it cannot be cancelled.');
+      }
+      if (existing.origin === 'direct' && existing.order_confirmation_id) {
+        await orderConfirmationService.cancelForPo(connection, existing.order_confirmation_id, userId);
       }
       await garmentPoRepository.setCancelled(connection, id, userId);
     });

@@ -1,6 +1,13 @@
 import Joi from 'joi';
 
 export const exportDocumentValidator = {
+  record: Joi.object({
+    reference_no: Joi.string().trim().max(255).allow(null, ''),
+    remarks: Joi.string().trim().max(1000).allow(null, ''),
+    done: Joi.boolean().default(false),
+    date: Joi.when('done', { is: true, then: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).required().messages({ 'any.required': 'Enter the date.', 'string.pattern.base': 'Enter the date.' }), otherwise: Joi.any().strip() }),
+  }),
+
   update: Joi.object({
     buyer_id: Joi.number().integer().positive().required(),
     currency_id: Joi.number().integer().positive().required(),
@@ -92,6 +99,7 @@ export const exportDocumentValidator = {
         lines: Joi.array().items(
           Joi.object({
             id: Joi.number().integer().positive().allow(null),
+            export_document_item_id: Joi.number().integer().positive().empty(Joi.valid('', null)),
             description: Joi.string().max(500).required(),
             unit: Joi.string().max(20).allow(null, ''),
             qty: Joi.number().integer().min(0).max(999999).required()

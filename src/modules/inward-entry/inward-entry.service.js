@@ -35,7 +35,7 @@ const dateFor = (value) => {
 const checkPo = (po, supplier, companyId) => {
   if (!po) throw rejected('Purchase order not found.');
   if (po.company_id === null) {
-    throw rejected(`${po.po_num} has no company yet. Assign its order confirmation to a company before receiving.`);
+    throw rejected(`${po.po_num} has no company yet. Edit the purchase order and select its company before receiving.`);
   }
   if (companyId !== undefined && companyId !== null && companyId !== '' && Number(companyId) !== po.company_id) {
     throw rejected(`${po.po_num} belongs to a different company.`);

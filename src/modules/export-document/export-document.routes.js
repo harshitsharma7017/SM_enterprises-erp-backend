@@ -3,7 +3,7 @@ import multer from 'multer';
 import { exportDocumentController } from './export-document.controller.js';
 import { exportDocumentValidator } from './export-document.validator.js';
 import { authenticate } from '../../middleware/auth.middleware.js';
-import { requirePermission } from '../../middleware/rbac.middleware.js';
+import { requirePermission, requireAnyPermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validation.middleware.js';
 import { handleUploadErrors } from '../../middleware/upload.middleware.js';
 
@@ -54,16 +54,28 @@ router.delete(
   exportDocumentController.resetChecklist
 );
 
-// PDF generation routes
-router.get('/:document/delivery-challan', requirePermission('export-document.generate'), exportDocumentController.deliveryChallanPdf);
-router.get('/:document/e-invoice', requirePermission('export-document.generate'), exportDocumentController.eInvoicePdf);
-router.get('/:document/packing-list/:variant', requirePermission('export-document.generate'), exportDocumentController.packingListPdf);
-router.get('/:document/bill-of-lading-draft', requirePermission('export-document.generate'), exportDocumentController.billOfLadingDraftPdf);
-router.get('/:document/export-invoice/:variant', requirePermission('export-document.generate'), exportDocumentController.exportInvoicePdf);
-router.get('/:document/item-summary/:variant', requirePermission('export-document.generate'), exportDocumentController.itemSummaryPdf);
-router.get('/:document/purchase-bills/:variant', requirePermission('export-document.generate'), exportDocumentController.purchaseBillsPdf);
-router.get('/:document/vgm/:variant', requirePermission('export-document.generate'), exportDocumentController.vgmPdf);
-router.get('/:document/bank-docs/:variant', requirePermission('export-document.generate'), exportDocumentController.bankDocsPdf);
-router.get('/:document/buyer-docs/:variant', requirePermission('export-document.generate'), exportDocumentController.buyerDocsPdf);
+// The document's own record: a manual step done, a reference number, remarks.
+// PUT /api/export/documents/:id/checklist/:checklist_id
+router.put(
+  '/:id/checklist/:checklist_id',
+  requirePermission('export-document.edit'),
+  validate(exportDocumentValidator.record),
+  exportDocumentController.recordChecklist
+);
+
+// Generated PDFs. Packing staff print packing lists and accounts print
+// purchase bills without the general generate permission.
+const GENERATE = 'export-document.generate';
+const pdf = (path, code, permissions = [GENERATE]) => router.get(`/:id/${path}`, requireAnyPermission(permissions), exportDocumentController.generate(code));
+pdf('packing-list/:variant', 'packing_list', [GENERATE, 'packing.view']);
+pdf('purchase-bills/:variant', 'purchase_bills', [GENERATE, 'purchase-bill.view']);
+pdf('item-summary/:variant', 'item_summary');
+pdf('export-invoice/:variant', 'export_invoice');
+pdf('vgm/:variant', 'vgm');
+pdf('bank-docs/:variant', 'bank_docs');
+pdf('buyer-docs/:variant', 'buyer_docs');
+pdf('delivery-challan', 'delivery_challan');
+pdf('bill-of-lading-draft', 'bl_draft');
+pdf('e-invoice', 'e_invoice');
 
 export default router;

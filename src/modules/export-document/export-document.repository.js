@@ -1,6 +1,9 @@
 import { pool } from '../../config/database.js';
 import { companyScope } from '../../services/company-scope.service.js';
 
+// A carton line may only point at an item of its own export document; anything else is stored as none.
+const ITEM_OF_DOCUMENT = '(SELECT edi.id FROM export_document_items edi WHERE edi.id = ? AND edi.export_document_id = ?)';
+
 export const exportDocumentRepository = {
   findAll: async (filters = {}) => {
     let query = `
@@ -23,6 +26,11 @@ export const exportDocumentRepository = {
     if (filters.status) {
       query += ` AND ed.status = ?`;
       params.push(filters.status);
+    }
+
+    if (filters.order_confirmation_id) {
+      query += ' AND ed.order_confirmation_id = ?';
+      params.push(Number(filters.order_confirmation_id) || 0);
     }
 
     if (filters.buyer_id) {
@@ -191,13 +199,14 @@ export const exportDocumentRepository = {
           const line = carton.lines[j];
           if (line.id) {
             await connection.query(`
-              UPDATE export_document_carton_lines SET description = ?, unit = ?, qty = ?, sort_order = ? WHERE id = ?
-            `, [line.description, line.unit || 'PCS', line.qty, j, line.id]);
+              UPDATE export_document_carton_lines SET export_document_item_id = ${ITEM_OF_DOCUMENT}, description = ?, unit = ?, qty = ?, sort_order = ?
+              WHERE id = ? AND export_document_carton_id = ?
+            `, [line.export_document_item_id || null, exportDocId, line.description, line.unit || 'PCS', line.qty, j, line.id, cartonId]);
           } else {
             await connection.query(`
-              INSERT INTO export_document_carton_lines (export_document_carton_id, description, unit, qty, sort_order)
-              VALUES (?, ?, ?, ?, ?)
-            `, [cartonId, line.description, line.unit || 'PCS', line.qty, j]);
+              INSERT INTO export_document_carton_lines (export_document_carton_id, export_document_item_id, description, unit, qty, sort_order)
+              VALUES (?, ${ITEM_OF_DOCUMENT}, ?, ?, ?, ?)
+            `, [cartonId, line.export_document_item_id || null, exportDocId, line.description, line.unit || 'PCS', line.qty, j]);
           }
         }
       }
@@ -337,10 +346,9 @@ export const exportDocumentRepository = {
   },
 
   updateChecklist: async (connection, id, checklistId, filePath, originalName) => {
-    // If the checklist is pre-existing (like a generated checklist row)
     const [rows] = await connection.query(`SELECT id FROM export_document_checklists WHERE id = ? AND export_document_id = ?`, [checklistId, id]);
     if (rows.length === 0) {
-      throw new Error('Checklist entry not found on this export document.');
+      throw { status: 404, message: 'Checklist entry not found on this export document.' };
     }
     await connection.query(`
       UPDATE export_document_checklists
@@ -349,10 +357,39 @@ export const exportDocumentRepository = {
     `, [filePath, originalName, checklistId]);
   },
 
+  /** A PDF was generated: it is always built from current data, so only the moment is kept. Closed shipments stay as they are. */
+  markGenerated: async (id, code, variant) => {
+    await pool.query(`
+      UPDATE export_document_checklists edc
+      JOIN document_checklist_types dct ON dct.id = edc.document_checklist_type_id AND dct.code = ?
+      JOIN export_documents ed ON ed.id = edc.export_document_id AND ed.status <> 'closed'
+      SET edc.status = 'generated', edc.generated_at = NOW(), edc.variant_code = ?
+      WHERE edc.export_document_id = ?
+    `, [code, variant, id]);
+  },
+
+  /** Reference no. and remarks on any row; `done` and its date only on manual rows. False when the row is not on this document. */
+  recordChecklist: async (connection, id, checklistId, { reference_no, remarks, done, date }, userId) => {
+    const [[row]] = await connection.query(`
+      SELECT edc.id, dct.category FROM export_document_checklists edc
+      JOIN document_checklist_types dct ON dct.id = edc.document_checklist_type_id
+      WHERE edc.id = ? AND edc.export_document_id = ? FOR UPDATE
+    `, [checklistId, id]);
+    if (!row) return false;
+    const manual = row.category === 'manual';
+    await connection.query(`
+      UPDATE export_document_checklists
+      SET reference_no = ?, remarks = ?, updated_by = ?, updated_at = NOW()
+          ${manual ? ", status = ?, uploaded_at = ?" : ''}
+      WHERE id = ?
+    `, [reference_no || null, remarks || null, userId, ...(manual ? [done ? 'received' : 'pending', done && date ? `${date} 00:00:00` : null] : []), checklistId]);
+    return true;
+  },
+
   resetChecklist: async (connection, id, checklistId) => {
     const [rows] = await connection.query(`SELECT id FROM export_document_checklists WHERE id = ? AND export_document_id = ?`, [checklistId, id]);
     if (rows.length === 0) {
-      throw new Error('Checklist entry not found on this export document.');
+      throw { status: 404, message: 'Checklist entry not found on this export document.' };
     }
     await connection.query(`
       UPDATE export_document_checklists

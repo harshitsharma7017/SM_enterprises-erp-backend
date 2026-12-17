@@ -6,7 +6,7 @@ import { quantity } from '../../services/quantity.service.js';
 import { companyScope } from '../../services/company-scope.service.js';
 
 const rejected = (message) => ({ status: 422, message });
-const notFound = () => ({ status: 404, message: 'Order Confirmation not found' });
+const notFound = () => ({ status: 404, message: 'Order not found' });
 
 const inTransaction = async (work) => {
   const connection = await pool.getConnection();
@@ -56,42 +56,14 @@ export const itemFigures = (item, dispatched) => {
  * can be dispatched (a product and a quantity) count: fulfilled when every
  * such line is fully dispatched, partially fulfilled once anything is.
  */
-const fulfilmentStatus = (trackable, fulfilled, dispatched) => {
-  if (trackable > 0 && fulfilled >= trackable) return 'fulfilled';
-  if (dispatched > 0) return 'partially_fulfilled';
-  return 'open';
-};
-
 export const orderStatusOf = (status, items) => {
   if (status !== 'confirmed') return status;
   const trackable = items.filter((i) => i.product_id && micro(i.ordered_quantity) > 0);
-  return fulfilmentStatus(
-    trackable.length,
-    trackable.filter((i) => i.fulfilment_status === 'fulfilled').length,
-    items.filter((i) => micro(i.dispatched_quantity) > 0).length,
-  );
+  if (trackable.length > 0 && trackable.every((i) => i.fulfilment_status === 'fulfilled')) return 'fulfilled';
+  return items.some((i) => micro(i.dispatched_quantity) > 0) ? 'partially_fulfilled' : 'open';
 };
 
 export const orderFulfilmentService = {
-  /** Order list rows + derived status and production progress. */
-  decorateList: async (rows) => {
-    const summaries = await orderFulfilmentRepository.findSummaries(rows.map((r) => r.id));
-    const byId = Object.fromEntries(summaries.map((s) => [s.order_confirmation_id, s]));
-    return rows.map((row) => {
-      const s = byId[row.id] || { items_count: 0, allocated_items_count: 0, produced_items_count: 0, trackable_items_count: 0, fulfilled_items_count: 0, dispatched_items_count: 0 };
-      return {
-        ...row,
-        order_status: row.status === 'confirmed'
-          ? fulfilmentStatus(Number(s.trackable_items_count), Number(s.fulfilled_items_count), Number(s.dispatched_items_count))
-          : row.status,
-        items_count: Number(s.items_count),
-        allocated_items_count: Number(s.allocated_items_count),
-        produced_items_count: Number(s.produced_items_count),
-        fulfilled_items_count: Number(s.fulfilled_items_count),
-      };
-    });
-  },
-
   /**
    * Full fulfilment of one order: per item ordered / produced / dispatched /
    * pending / to produce and statuses; its production allocations with the

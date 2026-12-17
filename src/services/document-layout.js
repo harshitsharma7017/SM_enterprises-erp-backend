@@ -285,7 +285,8 @@ class Layout {
     canvas.text(`Page ${page} of ${pages}`, M + W, y, { size: 7, align: 'right', color: MUTED });
   }
 
-  render() {
+  /** One document, from the current position down. */
+  body() {
     this.letterhead();
     this.titleBand();
     this.parties();
@@ -297,6 +298,17 @@ class Layout {
     if (this.doc.generatedNote) {
       this.ensure(12);
       this.c.text(this.doc.generatedNote, M, this.y, { size: 7, font: 'Helvetica-Oblique', color: MUTED });
+    }
+  }
+
+  /** `parts`: further documents in the same file, each starting on a new page. */
+  render(parts) {
+    this.body();
+    for (const part of parts) {
+      this.doc = part;
+      this.c.addPage();
+      this.y = M;
+      this.body();
     }
     return this.c.build({ footer: (canvas, page, pages) => this.footer(canvas, page, pages) });
   }
@@ -315,6 +327,7 @@ class Layout {
  * @param {Array<{title: string, text: string, small?: boolean}>} doc.sections
  * @param {Array<{label: string, name?: string, forCompany?: boolean}>} doc.signatures
  * @param {string} doc.generatedNote
+ * @param {...object} parts - more documents for the same PDF (e.g. the second of exchange)
  * @returns {Buffer}
  */
-export const renderDocument = (doc) => new Layout(doc).render();
+export const renderDocument = (doc, ...parts) => new Layout(doc).render(parts);

@@ -109,7 +109,7 @@ npm run seed:rbac
 
 ### 6. Seed the code number series
 
-Creates the counters for auto-generated codes that have no financial year — categories (`CAT001`) and buyers (`BUY01`). Without it, saving a category or buyer fails with *"No number series configured for module [...]"*. Safe to re-run: it never resets a counter. Year-based series (inquiries, orders, POs, lots, …) are created automatically on first use.
+Creates the counters for auto-generated codes that have no financial year — categories (`CAT001`) and buyers (`BUY01`). Without it, saving a category or buyer fails with *"No number series configured for module [...]"*. Safe to re-run: it never resets a counter. Year-based series (POs, lots, dispatches, …) are created automatically on first use.
 
 ```bash
 npm run seed:number-series
@@ -198,7 +198,6 @@ All routes are mounted under `/api`:
 - `/api/auth/*` — Authentication
 - `/api/masters/*` — Categories, formats, products, brands (with brand-wise product specifications), buyers, suppliers, jobbers, agents, FOB values, markups, material types, UOMs
 - `/api/planning/*` — Brand projections, material requirements, material plans
-- `/api/inquiries`, `/api/sales/order-confirmations` — Sales, order tracking and stock allocation
 - `/api/procurement/*` — Purchase orders, GRNs (inward entries), lots, supplier returns
 - `/api/quality-control` — Quality inspections
 - `/api/inventory` — Stock locations, lot stock, stock ledger, adjustments
@@ -228,9 +227,27 @@ For **Amazon S3** create a private bucket and an IAM user with `s3:GetObject`, `
 
 An installation that kept files in `public/storage/` on disk (older versions) must copy them into the bucket once: `npm run storage:upload-local`.
 
+## Demo
+
+`npm run demo` starts this API with the whole platform filled in: one export order followed from masters to payment, plus a few orders left open to try by hand (`scripts/demo-scenario.js`). It prints each step with its screen and the logins.
+
+It uses its own database, `<DB_NAME>_demo`, rebuilt on every start, and keeps uploads in memory, so the real database and storage bucket are not touched. The MySQL user needs permission to create databases. Stop the normal backend first; the demo uses the same port.
+
 ## Documents & letterhead
 
 Every generated document (purchase order, GRN, QC report, return challan, debit note, material issue slip, production record, delivery challan, proforma invoice, invoice) uses one house layout (`src/services/document-layout.js`, drawn by the dependency-free `src/utils/pdf-canvas.js`): the company letterhead, title band, party boxes, details grid, line table repeated across pages, totals with amount in words, bank details, terms, signatures and "Page x of y". Each company's logo, PAN / IEC, bank details, signatory, purchase / sales terms and footer note are set under **Administration → Companies → (company) → Letterhead & Documents**; name, address, phone, e-mail and GSTIN come from the company record. No tax is calculated on any document.
+
+### Export documents
+
+`GET /api/export/documents/:id/<document>[/<version>]` builds the shipping documents from the shipment's current data (`src/services/export-shipping-documents.js`): `packing-list`, `item-summary`, `export-invoice`, `purchase-bills`, `delivery-challan`, `vgm`, `bill-of-lading-draft`, `e-invoice`, `bank-docs`, `buyer-docs`. They are not archived; printing again uses the data as it is then.
+
+- Anything a document still needs is listed on it under an INCOMPLETE banner.
+- Item prices are FOB. Freight and insurance entered on the shipment are added for the incoterms that include them. INR values need the exchange rate as a plain number.
+- Tax is not calculated, and the e-invoice IRN / QR code comes from the GST portal; record the IRN on the Generate Documents tab.
+- Suppliers appear only on the "our record" packing list, the supplier-wise item summary and the purchase bills.
+- Link each carton line to its shipment item, so these can show its supplier and bill.
+
+Documents issued by others (customs, shipping line, bank, insurer) are uploaded to the checklist.
 
 ## Document archive
 

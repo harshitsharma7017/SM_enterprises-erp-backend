@@ -37,7 +37,8 @@ const nextNumber = async (connection, module, financialYear) => {
 };
 
 export const exportDocumentService = {
-  raiseFromOrderConfirmation: async (orderConfirmationId, userId) => {
+  /** Copies the buyer, currency, lines and selling prices of a purchase order's order record. */
+  raiseFromOrder: async (orderConfirmationId, userId) => {
     let connection;
     try {
       connection = await pool.getConnection();
@@ -45,10 +46,10 @@ export const exportDocumentService = {
 
       const oc = await orderConfirmationRepository.findById(orderConfirmationId);
       if (!oc) {
-        throw new Error('Order Confirmation not found');
+        throw companyScope.error('Order not found.');
       }
       if (oc.status !== 'confirmed') {
-        throw new Error('Only confirmed Order Confirmations can be converted to Export Documents');
+        throw companyScope.error(`${oc.oc_num} is ${oc.status}; raise the purchase order before its export document.`);
       }
 
       // Generate doc_num
@@ -64,7 +65,7 @@ export const exportDocumentService = {
           status, created_by, updated_by, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, NOW(), NOW())
       `, [
-        oc.company_id, // inherited from the order confirmation
+        oc.company_id, // inherited from the purchase order
         docNum,
         financialYear,
         oc.id,
@@ -80,7 +81,7 @@ export const exportDocumentService = {
 
       const exportDocId = headerResult.insertId;
 
-      // Copy Items, Colours, and Sizes from OC
+      // Copy Items, Colours, and Sizes
       for (let i = 0; i < oc.items.length; i++) {
         const item = oc.items[i];
         const [itemResult] = await connection.query(`
@@ -154,13 +155,13 @@ export const exportDocumentService = {
       await connection.beginTransaction();
 
       const existing = await exportDocumentRepository.findById(id);
-      if (!existing) throw new Error('Export Document not found');
+      if (!existing) throw { status: 404, message: 'Export Document not found' };
 
       if (existing.status === 'closed') {
-        throw new Error('Cannot update a closed Export Document.');
+        throw companyScope.error('Cannot update a closed Export Document.');
       }
 
-      // Company is inherited from the OC; a changed buyer must not belong to another company.
+      // Company is inherited from the purchase order; a changed buyer must not belong to another company.
       await companyScope.assertLinks(existing.company_id, { buyerIds: [data.buyer_id] }, connection);
 
       await connection.query(`
@@ -199,7 +200,7 @@ export const exportDocumentService = {
         data.pre_carriage_by || null,
         data.place_of_receipt || null,
         data.vessel_flight_no || null,
-        data.country_of_origin || null,
+        data.country_of_origin || 'INDIA', // NOT NULL column
         data.forwarder_name || null,
         data.forwarder_address || null,
         data.vehicle_no || null,
@@ -207,7 +208,7 @@ export const exportDocumentService = {
         data.final_destination || null,
         data.marks_and_numbers || null,
         data.total_cartons || null,
-        data.package_kind || null,
+        data.package_kind || 'CARTONS', // NOT NULL column
         data.freight_amount || null,
         data.insurance_amount || null,
         data.gross_weight || null,
@@ -222,12 +223,12 @@ export const exportDocumentService = {
         data.goods_description || null,
         data.total_measurement || null,
         data.ex_rate || null,
-        data.freight_terms || null,
+        data.freight_terms || 'PREPAID', // NOT NULL column
         data.freight_prepaid_at || null,
         data.freight_payable_at || null,
         data.total_prepaid_in || null,
         data.no_of_original_bls || null,
-        data.bl_place_of_issue || null,
+        data.bl_place_of_issue || 'MUMBAI', // NOT NULL column
         data.bl_date_of_issue || null,
         data.status || existing.status,
         data.remarks || null,
@@ -259,9 +260,9 @@ export const exportDocumentService = {
       await connection.beginTransaction();
 
       const existing = await exportDocumentRepository.findById(id);
-      if (!existing) throw new Error('Export Document not found');
+      if (!existing) throw { status: 404, message: 'Export Document not found' };
       if (existing.status === 'closed') {
-        throw new Error('Cannot delete a closed Export Document.');
+        throw companyScope.error('Cannot delete a closed Export Document.');
       }
 
       await exportDocumentRepository.softDelete(connection, id);
@@ -282,9 +283,9 @@ export const exportDocumentService = {
       await connection.beginTransaction();
 
       const existing = await exportDocumentRepository.findById(id);
-      if (!existing) throw new Error('Export Document not found');
+      if (!existing) throw { status: 404, message: 'Export Document not found' };
       if (existing.status === 'closed') {
-        throw new Error('Cannot edit checklists on a closed Export Document.');
+        throw companyScope.error('Cannot edit checklists on a closed Export Document.');
       }
 
       await exportDocumentRepository.updateChecklist(connection, id, checklistId, file.path, file.originalname);
@@ -305,9 +306,9 @@ export const exportDocumentService = {
       await connection.beginTransaction();
 
       const existing = await exportDocumentRepository.findById(id);
-      if (!existing) throw new Error('Export Document not found');
+      if (!existing) throw { status: 404, message: 'Export Document not found' };
       if (existing.status === 'closed') {
-        throw new Error('Cannot edit checklists on a closed Export Document.');
+        throw companyScope.error('Cannot edit checklists on a closed Export Document.');
       }
 
       await exportDocumentRepository.resetChecklist(connection, id, checklistId);
@@ -319,5 +320,24 @@ export const exportDocumentService = {
     } finally {
       if (connection) connection.release();
     }
-  }
+  },
+
+  recordChecklist: async (id, checklistId, data, userId) => {
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const existing = await exportDocumentRepository.findById(id);
+      if (!existing) throw { status: 404, message: 'Export Document not found' };
+      if (existing.status === 'closed') throw companyScope.error('Cannot edit checklists on a closed Export Document.');
+      if (!(await exportDocumentRepository.recordChecklist(connection, id, checklistId, data, userId))) {
+        throw { status: 404, message: 'Checklist entry not found on this export document.' };
+      }
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+  },
 };

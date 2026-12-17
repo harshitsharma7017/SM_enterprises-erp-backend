@@ -12,8 +12,9 @@ router.use(authenticate);
 // GET /api/procurement/purchase-orders
 router.get('/', requirePermission('purchase-order.view'), purchaseOrderController.index);
 
-// GET /api/procurement/purchase-orders/create
-router.get('/create', requirePermission('purchase-order.create'), purchaseOrderController.create);
+// GET /api/procurement/purchase-orders/form-data, /form-options — dropdowns of the PO form
+router.get('/form-data', requireAnyPermission(['purchase-order.create', 'purchase-order.edit']), purchaseOrderController.formData);
+router.get('/form-options', requireAnyPermission(['purchase-order.create', 'purchase-order.edit']), purchaseOrderController.formOptions);
 
 // POST /api/procurement/purchase-orders
 router.post(
@@ -55,5 +56,12 @@ router.put(
 
 // DELETE /api/procurement/purchase-orders/:id
 router.delete('/:id', requirePermission('purchase-order.delete'), purchaseOrderController.destroy);
+
+// The PO as the customer's order (POs with a buyer): tracking, stock allocation, export document.
+router.get('/:id/fulfilment', requirePermission('purchase-order.sales'), purchaseOrderController.fulfilment);
+router.get('/:id/allocation-form-data', requirePermission('purchase-order.allocate'), purchaseOrderController.allocationFormData);
+router.post('/:id/allocations', requirePermission('purchase-order.allocate'), purchaseOrderValidator.validateAllocate, purchaseOrderController.allocate);
+router.post('/:id/allocations/:allocationId/cancel', requirePermission('purchase-order.allocate'), purchaseOrderValidator.validateReason, purchaseOrderController.cancelAllocation);
+router.post('/:id/export-document', requirePermission('export-document.create'), purchaseOrderController.raiseExportDocument);
 
 export default router;

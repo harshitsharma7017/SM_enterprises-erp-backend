@@ -129,10 +129,10 @@ export const garmentPoRepository = {
     return rows.map((r) => r.id);
   },
 
-  /** This PO's own garment lines, keyed for "exclude my own quantity" checks. */
+  /** This PO's own lines, keyed for "exclude my own quantity" checks. */
   findOwnLines: async (executor, poId) => {
     const [rows] = await executor.query(`
-      SELECT id, material_requirement_id, material_plan_item_id, ordered_quantity, cost_price, remarks
+      SELECT id, material_requirement_id, material_plan_item_id, qty, ordered_quantity, cost_price, remarks
       FROM purchase_order_items WHERE purchase_order_id = ? ORDER BY sort_order ASC, id ASC
     `, [poId]);
     return rows;

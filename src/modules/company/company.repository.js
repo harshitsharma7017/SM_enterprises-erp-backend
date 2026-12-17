@@ -6,7 +6,7 @@ const OWNED_TABLES = [
   { table: 'buyers', label: 'buyer' },
   { table: 'suppliers', label: 'supplier/jobber' },
   { table: 'inquiries', label: 'inquiry' },
-  { table: 'order_confirmations', label: 'order confirmation' },
+  { table: 'order_confirmations', label: 'order' },
   { table: 'purchase_orders', label: 'purchase order' },
   { table: 'inward_entries', label: 'goods receipt' },
   { table: 'lots', label: 'lot' },

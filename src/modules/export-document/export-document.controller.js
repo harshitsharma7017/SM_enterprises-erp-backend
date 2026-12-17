@@ -1,5 +1,6 @@
 import { exportDocumentService } from './export-document.service.js';
 import { exportDocumentRepository } from './export-document.repository.js';
+import { buildShippingDocument } from '../../services/export-shipping-documents.js';
 import { storage } from '../../services/storage.service.js';
 
 export const exportDocumentController = {
@@ -8,6 +9,7 @@ export const exportDocumentController = {
       const filters = {
         status: req.query.status,
         buyer_id: req.query.buyer_id,
+        order_confirmation_id: req.query.order_confirmation_id,
         company_id: req.query.company_id,
         page: req.query.page,
         limit: req.query.limit
@@ -36,19 +38,6 @@ export const exportDocumentController = {
         return res.status(404).json({ success: false, message: 'Export Document not found' });
       }
       res.json({ success: true, data: entry });
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  raiseFromOrderConfirmation: async (req, res, next) => {
-    try {
-      const id = await exportDocumentService.raiseFromOrderConfirmation(req.params.id, req.user.id);
-      res.status(201).json({
-        success: true,
-        message: 'Export Document raised successfully',
-        data: { id }
-      });
     } catch (error) {
       next(error);
     }
@@ -122,74 +111,26 @@ export const exportDocumentController = {
     }
   },
 
-  // PDF Generation Stubs
-  deliveryChallanPdf: async (req, res, next) => {
+  recordChecklist: async (req, res, next) => {
     try {
-      const doc = await exportDocumentRepository.findById(req.params.document);
-      res.json({ success: true, message: 'Delivery Challan PDF Generation', data: doc });
-    } catch (error) { next(error); }
+      await exportDocumentService.recordChecklist(req.params.id, req.params.checklist_id, req.body, req.user.id);
+      res.json({ success: true, message: 'Saved.' });
+    } catch (error) {
+      next(error);
+    }
   },
 
-  eInvoicePdf: async (req, res, next) => {
+  /** GET /:id/<document>[/:variant] — the PDF of a 'generated' checklist type. */
+  generate: (code) => async (req, res, next) => {
     try {
-      const doc = await exportDocumentRepository.findById(req.params.document);
-      res.json({ success: true, message: 'E-Invoice PDF Generation', data: doc });
-    } catch (error) { next(error); }
+      const document = await buildShippingDocument(req.params.id, code, req.params.variant);
+      if (!document) return res.status(404).json({ success: false, message: 'Document not found' });
+      await exportDocumentRepository.markGenerated(req.params.id, code, req.params.variant || null);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${document.filename}"`);
+      res.send(document.buffer);
+    } catch (error) {
+      next(error);
+    }
   },
-
-  packingListPdf: async (req, res, next) => {
-    try {
-      const doc = await exportDocumentRepository.findById(req.params.document);
-      res.json({ success: true, message: 'Packing List PDF Generation', variant: req.params.variant, data: doc });
-    } catch (error) { next(error); }
-  },
-
-  billOfLadingDraftPdf: async (req, res, next) => {
-    try {
-      const doc = await exportDocumentRepository.findById(req.params.document);
-      res.json({ success: true, message: 'Bill of Lading Draft PDF Generation', data: doc });
-    } catch (error) { next(error); }
-  },
-
-  exportInvoicePdf: async (req, res, next) => {
-    try {
-      const doc = await exportDocumentRepository.findById(req.params.document);
-      res.json({ success: true, message: 'Export Invoice PDF Generation', variant: req.params.variant, data: doc });
-    } catch (error) { next(error); }
-  },
-
-  itemSummaryPdf: async (req, res, next) => {
-    try {
-      const doc = await exportDocumentRepository.findById(req.params.document);
-      res.json({ success: true, message: 'Item Summary PDF Generation', variant: req.params.variant, data: doc });
-    } catch (error) { next(error); }
-  },
-
-  purchaseBillsPdf: async (req, res, next) => {
-    try {
-      const doc = await exportDocumentRepository.findById(req.params.document);
-      res.json({ success: true, message: 'Purchase Bills PDF Generation', variant: req.params.variant, data: doc });
-    } catch (error) { next(error); }
-  },
-
-  vgmPdf: async (req, res, next) => {
-    try {
-      const doc = await exportDocumentRepository.findById(req.params.document);
-      res.json({ success: true, message: 'VGM PDF Generation', variant: req.params.variant, data: doc });
-    } catch (error) { next(error); }
-  },
-
-  bankDocsPdf: async (req, res, next) => {
-    try {
-      const doc = await exportDocumentRepository.findById(req.params.document);
-      res.json({ success: true, message: 'Bank Docs PDF Generation', variant: req.params.variant, data: doc });
-    } catch (error) { next(error); }
-  },
-
-  buyerDocsPdf: async (req, res, next) => {
-    try {
-      const doc = await exportDocumentRepository.findById(req.params.document);
-      res.json({ success: true, message: 'Buyer Docs PDF Generation', variant: req.params.variant, data: doc });
-    } catch (error) { next(error); }
-  }
 };

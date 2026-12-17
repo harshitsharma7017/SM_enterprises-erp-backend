@@ -40,7 +40,7 @@ const SELECT = `
 export const findLotTrace = async (lotId) => {
   const [[trace]] = await pool.query(`
     SELECT ie.inward_date, ie.challan_no, po.po_date, po.status AS purchase_order_status,
-           po.order_confirmation_id, oc.oc_num,
+           po.order_confirmation_id, IF(po.origin = 'direct', NULL, oc.oc_num) AS oc_num,
            poi.material_requirement_id, mr.requirement_no,
            mpi.material_plan_id, mp.plan_no,
            mr.brand_projection_id, bp.projection_no, br.name AS brand_name

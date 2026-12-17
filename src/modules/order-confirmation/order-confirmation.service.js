@@ -1,209 +1,161 @@
-import { pool } from '../../config/database.js';
 import { orderConfirmationRepository } from './order-confirmation.repository.js';
-import { purchaseOrderRepository } from '../purchase-order/purchase-order.repository.js';
-import { numberSeriesService } from '../../services/number-series.service.js';
-import { inquiryRepository } from '../inquiry/inquiry.repository.js';
-import { buyerRepository } from '../buyer/buyer.repository.js';
 import { companyScope } from '../../services/company-scope.service.js';
 
-const financialYearFor = (date = new Date()) => {
-  const month = date.getMonth() + 1;
-  const year = date.getFullYear();
-  const startYear = month >= 4 ? year : year - 1;
-  return `${startYear}-${String(startYear + 1).slice(-2)}`;
-};
+/**
+ * The sales side of a purchase order: buyer, currency and selling prices.
+ *
+ * Nobody enters order confirmations any more. A direct PO that names a buyer
+ * owns exactly one order record (order_confirmations), with the PO's number,
+ * and is the only thing that writes it. Allocation, dispatch, proforma
+ * invoices, invoices and export documents read that record. Orders entered
+ * before this change are left as they are.
+ *
+ * Every function runs inside the caller's transaction, with the PO row locked.
+ */
 
-const ensureNumberSeries = async (connection, module, prefix, financialYear) => {
-  const [existing] = await connection.query(
-    'SELECT id FROM number_series WHERE module = ? AND financial_year = ?',
-    [module, financialYear]
-  );
-  if (existing.length === 0) {
-    await connection.query(
-      `INSERT INTO number_series (module, prefix, financial_year, current_number, padding, reset_yearly, created_at, updated_at)
-       VALUES (?, ?, ?, 0, 3, 1, NOW(), NOW())`,
-      [module, prefix, financialYear]
-    );
-  }
-};
+const statusFor = (poStatus) => (poStatus === 'draft' ? 'draft' : 'confirmed');
+
+/** Order lines mirror the PO lines; remarks stay on the PO (they are written for the supplier). */
+const orderItem = (item, supplierId) => ({
+  design_no: item.design_no,
+  description: item.description,
+  product_id: item.product_id,
+  supplier_id: supplierId,
+  unit: item.unit,
+  price: item.selling_price,
+  cost_price: item.cost_price,
+  qty: item.qty,
+  colours: item.colours,
+});
 
 export const orderConfirmationService = {
-  create: async (data, userId) => {
-    let connection;
-    try {
-      connection = await pool.getConnection();
-      await connection.beginTransaction();
+  /**
+   * Creates, updates or removes the order record so that it matches the PO,
+   * and points the PO at it. The PO's own lines must already be deleted: an
+   * order line cannot be replaced while a PO line refers to it. Returns the
+   * order line id for each item, in order (empty when there is no buyer).
+   */
+  syncWithPo: async (connection, po, data, userId) => {
+    let orderId = po.order_confirmation_id || null;
+    if (orderId) await orderConfirmationService.assertEditable(connection, orderId, 'edited');
 
-      const financialYear = financialYearFor();
-      await ensureNumberSeries(connection, 'oc', 'GT/', financialYear);
-      const number = await numberSeriesService.nextNumber(connection, 'oc', financialYear);
-      
-      let buyerCode = 'NA';
-      if (data.buyer_id) {
-        const buyer = await buyerRepository.findById(data.buyer_id);
-        if (buyer && buyer.display_code) buyerCode = buyer.display_code;
-      }
-      
-      const oc_num = `GT/${buyerCode}/${number}/${financialYear}`;
-
-      // Company comes from the source inquiry when there is one, else from the form.
-      let companyId = null;
-      if (data.source_inquiry_id) {
-        const inquiry = await inquiryRepository.findById(data.source_inquiry_id);
-        companyId = inquiry ? inquiry.company_id : null;
-        if (companyId !== null && data.company_id && Number(data.company_id) !== companyId) {
-          throw companyScope.error('Company must match the source inquiry.');
-        }
-      }
-      if (companyId === null) {
-        companyId = await companyScope.assertActiveCompany(data.company_id, connection);
-      }
-      await orderConfirmationService.assertCompanyLinks(connection, companyId, data);
-
-      const payload = {
-        ...data,
-        company_id: companyId,
-        oc_num,
-        financial_year: financialYear,
-        created_by: userId,
-        updated_by: userId
-      };
-
-      const ocId = await orderConfirmationRepository.create(connection, payload);
-      
-      if (data.items && Array.isArray(data.items)) {
-        await orderConfirmationRepository.syncItems(connection, ocId, data.items);
-      }
-
-      await connection.commit();
-      return await orderConfirmationRepository.findById(ocId);
-    } catch (error) {
-      if (connection) await connection.rollback();
-      throw error;
-    } finally {
-      if (connection) connection.release();
+    if (!data.buyer_id) {
+      if (!orderId) return [];
+      await orderConfirmationService.assertNoExportDocuments(connection, orderId, 'its buyer cannot be removed');
+      await connection.query('UPDATE purchase_orders SET order_confirmation_id = NULL WHERE id = ?', [po.id]);
+      await connection.query('DELETE FROM order_confirmations WHERE id = ?', [orderId]);
+      return [];
     }
+
+    const [[buyer]] = await connection.query(
+      'SELECT agent_id, agent_commission_type, agent_commission_value FROM buyers WHERE id = ?',
+      [data.buyer_id]
+    );
+    const header = {
+      company_id: po.company_id,
+      oc_num: po.po_num,
+      financial_year: po.financial_year,
+      mode: 'direct',
+      oc_date: data.po_date,
+      buyer_ref: data.buyer_ref,
+      buyer_id: data.buyer_id,
+      brand_id: data.brand_id,
+      category_id: data.category_id,
+      document_format_id: data.document_format_id,
+      ...buyer,
+      currency_id: data.currency_id,
+      payment_terms: data.payment_terms,
+      status: statusFor(po.status),
+      created_by: userId,
+      updated_by: userId,
+    };
+    if (orderId) {
+      await orderConfirmationRepository.update(connection, orderId, header);
+    } else {
+      orderId = await orderConfirmationRepository.create(connection, header);
+      await connection.query('UPDATE purchase_orders SET order_confirmation_id = ? WHERE id = ?', [orderId, po.id]);
+    }
+    return orderConfirmationRepository.syncItems(connection, orderId, data.items.map((i) => orderItem(i, po.supplier_id)));
   },
 
-  update: async (id, data, userId) => {
-    let connection;
-    try {
-      connection = await pool.getConnection();
-      await connection.beginTransaction();
-
-      const existing = await orderConfirmationRepository.findById(id);
-      if (!existing) {
-        const err = new Error('Order Confirmation not found');
-        err.status = 404;
-        throw err;
-      }
-      // Editing re-creates the items, so an order with production allocated to them is locked.
-      await orderConfirmationService.assertEditable(connection, existing);
-
-      // Company is assigned once (legacy rows may still be unassigned) and never changed.
-      const companyId = await companyScope.resolveOwnership(existing.company_id, data.company_id, connection);
-      await orderConfirmationService.assertCompanyLinks(connection, companyId, data);
-      if (existing.company_id === null && companyId !== null) {
-        await orderConfirmationService.assignLegacyChain(connection, existing, companyId);
-      }
-
-      const payload = {
-        ...data,
-        company_id: companyId,
-        updated_by: userId
-      };
-
-      await orderConfirmationRepository.update(connection, id, payload);
-      
-      if (data.items && Array.isArray(data.items)) {
-        await orderConfirmationRepository.syncItems(connection, id, data.items);
-      }
-
-      await connection.commit();
-      return await orderConfirmationRepository.findById(id);
-    } catch (error) {
-      if (connection) await connection.rollback();
-      throw error;
-    } finally {
-      if (connection) connection.release();
-    }
+  /** PO draft → raised: its order can now be allocated, dispatched and invoiced. */
+  confirmForPo: async (connection, orderId, userId) => {
+    await connection.query(
+      "UPDATE order_confirmations SET status = 'confirmed', updated_by = ?, updated_at = NOW() WHERE id = ?",
+      [userId, orderId]
+    );
   },
 
-  delete: async (id) => {
-    let connection;
-    try {
-      connection = await pool.getConnection();
-      await connection.beginTransaction();
+  /** PO cancelled: the order stays as history. Refused while anything depends on it. */
+  cancelForPo: async (connection, orderId, userId) => {
+    await orderConfirmationService.assertEditable(connection, orderId, 'cancelled');
+    await orderConfirmationService.assertNoExportDocuments(connection, orderId, 'it cannot be cancelled');
+    await connection.query(
+      "UPDATE order_confirmations SET status = 'cancelled', cancelled_at = NOW(), cancelled_by = ?, updated_by = ?, updated_at = NOW() WHERE id = ?",
+      [userId, userId, orderId]
+    );
+  },
 
-      const existing = await orderConfirmationRepository.findById(id);
-      if (existing) await orderConfirmationService.assertEditable(connection, existing, 'deleted');
-      await orderConfirmationRepository.delete(connection, id);
-
-      await connection.commit();
-    } catch (error) {
-      if (connection) await connection.rollback();
-      throw error;
-    } finally {
-      if (connection) connection.release();
-    }
+  /** Draft PO deleted: its order goes with it. */
+  deleteForPo: async (connection, orderId) => {
+    await orderConfirmationService.assertEditable(connection, orderId, 'deleted');
+    await orderConfirmationService.assertNoExportDocuments(connection, orderId, 'it cannot be deleted');
+    await connection.query('UPDATE order_confirmations SET deleted_at = NOW() WHERE id = ?', [orderId]);
   },
 
   /**
-   * Buyer, brand and item products must exist, and buyer/products/suppliers
-   * may not belong to a different company. A brand is company-owned: it must
-   * belong to the order's company.
+   * Buyer (if any), brand and item products must exist, and may not belong to
+   * a different company. A brand is company-owned: it must belong to the PO's
+   * company.
    */
   assertCompanyLinks: async (connection, companyId, data) => {
     const items = data.items || [];
-    const [buyers] = await connection.query('SELECT id FROM buyers WHERE id = ?', [data.buyer_id]);
-    if (buyers.length === 0) throw companyScope.error('The selected buyer does not exist.');
-    const productIds = [...new Set(items.map((item) => item && item.product_id).filter(Boolean).map(Number))];
+    if (data.buyer_id) {
+      const [buyers] = await connection.query('SELECT id FROM buyers WHERE id = ? AND deleted_at IS NULL', [data.buyer_id]);
+      if (buyers.length === 0) throw companyScope.error('The selected buyer does not exist.');
+    }
+    const productIds = [...new Set(items.map((item) => item.product_id).filter(Boolean).map(Number))];
     if (productIds.length > 0) {
-      const [found] = await connection.query('SELECT id FROM products WHERE id IN (?)', [productIds]);
+      const [found] = await connection.query('SELECT id FROM products WHERE id IN (?) AND deleted_at IS NULL', [productIds]);
       if (found.length !== productIds.length) throw companyScope.error('A selected product does not exist.');
     }
     if (data.brand_id) {
       const [[brand]] = await connection.query('SELECT id, name, company_id FROM brands WHERE id = ? AND deleted_at IS NULL', [data.brand_id]);
       if (!brand) throw companyScope.error('The selected brand does not exist.');
-      if (companyId === null) throw companyScope.error('Assign a company before selecting a brand.');
-      if (brand.company_id !== companyId) throw companyScope.error(`Brand ${brand.name} belongs to a different company than this order.`);
+      if (brand.company_id !== companyId) throw companyScope.error(`Brand ${brand.name} belongs to a different company than this purchase order.`);
     }
-    await companyScope.assertLinks(companyId, {
-      buyerIds: [data.buyer_id],
-      productIds,
-      supplierIds: items.map((item) => item && item.supplier_id),
-    }, connection);
+    await companyScope.assertLinks(companyId, { buyerIds: [data.buyer_id], productIds }, connection);
   },
 
   /**
-   * A cancelled order is read-only, and an order with active production
-   * allocations cannot be edited or deleted (editing re-creates its items)
-   * until the allocations are cancelled. Locks the order row.
+   * Nothing may depend on the order's lines when they are replaced or
+   * withdrawn: no active allocation, dispatch, proforma invoice, invoice or
+   * production plan. Locks the order row.
    */
-  assertEditable: async (connection, oc, action = 'edited') => {
-    const [[locked]] = await connection.query('SELECT status FROM order_confirmations WHERE id = ? FOR UPDATE', [oc.id]);
-    if (locked && locked.status === 'cancelled') throw companyScope.error(`A cancelled order cannot be ${action}.`);
-    const [[{ active }]] = await connection.query(
-      "SELECT COUNT(*) AS active FROM order_item_production_allocations WHERE order_confirmation_id = ? AND status = 'active'",
-      [oc.id]
-    );
-    if (active > 0) {
-      throw companyScope.error(`${oc.oc_num} has ${active} production allocation(s); cancel them before it can be ${action}.`);
-    }
-    const [[{ dispatches }]] = await connection.query(`
-      SELECT COUNT(DISTINCT d.id) AS dispatches FROM dispatches d
-      LEFT JOIN dispatch_items di ON di.dispatch_id = d.id
-      LEFT JOIN order_confirmation_items oci ON oci.id = di.order_confirmation_item_id
-      WHERE d.status <> 'cancelled' AND (d.order_confirmation_id = ? OR oci.order_confirmation_id = ?)`, [oc.id, oc.id]);
-    if (dispatches > 0) throw companyScope.error(`${oc.oc_num} has ${dispatches} dispatch(es), so it cannot be ${action}.`);
-    const [[docs]] = await connection.query(`
-      SELECT (SELECT COUNT(*) FROM proforma_invoices WHERE order_confirmation_id = ? AND status <> 'cancelled') AS proformas,
-             (SELECT COUNT(*) FROM invoices WHERE order_confirmation_id = ? AND status <> 'cancelled') AS invoices`, [oc.id, oc.id]);
-    if (docs.proformas > 0 || docs.invoices > 0) {
-      throw companyScope.error(`${oc.oc_num} has ${docs.proformas} proforma invoice(s) and ${docs.invoices} invoice(s), so it cannot be ${action}.`);
-    }
-    // Editing re-creates the lines; lines kept as history by cancelled allocations,
-    // dispatches or commercial documents cannot be removed.
+  assertEditable: async (connection, orderId, action) => {
+    const [[order]] = await connection.query('SELECT id, oc_num, status FROM order_confirmations WHERE id = ? FOR UPDATE', [orderId]);
+    if (order.status === 'cancelled') throw companyScope.error(`${order.oc_num} is cancelled, so it cannot be ${action}.`);
+    const [[uses]] = await connection.query(`
+      SELECT
+        (SELECT COUNT(*) FROM order_item_production_allocations WHERE order_confirmation_id = ? AND status = 'active') AS allocations,
+        (SELECT COUNT(DISTINCT d.id) FROM dispatches d
+          LEFT JOIN dispatch_items di ON di.dispatch_id = d.id
+          LEFT JOIN order_confirmation_items oci ON oci.id = di.order_confirmation_item_id
+          WHERE d.status <> 'cancelled' AND (d.order_confirmation_id = ? OR oci.order_confirmation_id = ?)) AS dispatches,
+        (SELECT COUNT(*) FROM proforma_invoices WHERE order_confirmation_id = ? AND status <> 'cancelled') AS proformas,
+        (SELECT COUNT(*) FROM invoices WHERE order_confirmation_id = ? AND status <> 'cancelled') AS invoices,
+        (SELECT COUNT(DISTINCT pp.id) FROM production_plans pp
+          JOIN production_plan_items ppi ON ppi.production_plan_id = pp.id
+          JOIN order_confirmation_items oci ON oci.id = ppi.order_confirmation_item_id
+          WHERE pp.status <> 'cancelled' AND oci.order_confirmation_id = ?) AS plans
+    `, [orderId, orderId, orderId, orderId, orderId, orderId]);
+    const found = [
+      [uses.allocations, 'stock allocation(s)'], [uses.dispatches, 'dispatch(es)'], [uses.proformas, 'proforma invoice(s)'],
+      [uses.invoices, 'invoice(s)'], [uses.plans, 'production plan(s)'],
+    ].filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`);
+    if (found.length > 0) throw companyScope.error(`${order.oc_num} has ${found.join(', ')}, so it cannot be ${action}.`);
+
+    // Editing re-creates the lines; lines kept as history by cancelled records cannot be removed.
     if (action === 'edited') {
       const [[{ history }]] = await connection.query(`
         SELECT COUNT(*) AS history FROM order_confirmation_items oci
@@ -211,258 +163,43 @@ export const orderConfirmationService = {
           EXISTS (SELECT 1 FROM order_item_production_allocations a WHERE a.order_confirmation_item_id = oci.id)
           OR EXISTS (SELECT 1 FROM dispatch_items di WHERE di.order_confirmation_item_id = oci.id)
           OR EXISTS (SELECT 1 FROM proforma_invoice_items pii WHERE pii.order_confirmation_item_id = oci.id)
-          OR EXISTS (SELECT 1 FROM invoice_items ii WHERE ii.order_confirmation_item_id = oci.id))`, [oc.id]);
+          OR EXISTS (SELECT 1 FROM invoice_items ii WHERE ii.order_confirmation_item_id = oci.id))`, [orderId]);
       if (history > 0) {
-        throw companyScope.error(`${oc.oc_num} has cancelled allocation, dispatch or proforma invoice history on ${history} line(s), so its lines can no longer be edited.`);
+        throw companyScope.error(`${order.oc_num} has cancelled allocation, dispatch or invoice history on ${history} line(s), so its lines can no longer be edited.`);
       }
     }
   },
 
-  /**
-   * draft / sent / confirmed → cancelled, keeping the order as history. Not
-   * while production is allocated to it, a live purchase order was raised
-   * from it, or an export document exists for it.
-   */
-  cancel: async (id, reason, userId) => {
-    let connection;
-    try {
-      connection = await pool.getConnection();
-      await connection.beginTransaction();
-      const [[oc]] = await connection.query('SELECT * FROM order_confirmations WHERE id = ? AND deleted_at IS NULL FOR UPDATE', [id]);
-      if (!oc) {
-        const err = new Error('Order Confirmation not found');
-        err.status = 404;
-        throw err;
-      }
-      if (oc.status === 'cancelled') throw companyScope.error('This order is already cancelled.');
-      const [[deps]] = await connection.query(`
-        SELECT (SELECT COUNT(*) FROM order_item_production_allocations WHERE order_confirmation_id = ? AND status = 'active') AS allocations,
-               (SELECT COUNT(*) FROM purchase_orders WHERE order_confirmation_id = ? AND deleted_at IS NULL AND status <> 'cancelled') AS purchase_orders,
-               (SELECT COUNT(*) FROM export_documents WHERE order_confirmation_id = ? AND deleted_at IS NULL) AS export_documents,
-               (SELECT COUNT(*) FROM dispatches WHERE order_confirmation_id = ? AND status <> 'cancelled') AS dispatches,
-               (SELECT COUNT(*) FROM proforma_invoices WHERE order_confirmation_id = ? AND status <> 'cancelled') AS proformas,
-               (SELECT COUNT(*) FROM invoices WHERE order_confirmation_id = ? AND status <> 'cancelled') AS invoices
-      `, [id, id, id, id, id, id]);
-      if (deps.allocations > 0 || deps.purchase_orders > 0 || deps.export_documents > 0 || deps.dispatches > 0 || deps.proformas > 0 || deps.invoices > 0) {
-        throw companyScope.error(`${oc.oc_num} cannot be cancelled: ${deps.allocations} production allocation(s), ${deps.purchase_orders} purchase order(s), ${deps.export_documents} export document(s), ${deps.dispatches} dispatch(es), ${deps.proformas} proforma invoice(s) and ${deps.invoices} invoice(s) depend on it.`);
-      }
-      await connection.query(
-        "UPDATE order_confirmations SET status = 'cancelled', cancelled_at = NOW(), cancelled_by = ?, cancellation_reason = ?, updated_by = ?, updated_at = NOW() WHERE id = ?",
-        [userId, reason ? String(reason).trim() || null : null, userId, id]
-      );
-      await connection.commit();
-      return await orderConfirmationRepository.findById(id);
-    } catch (error) {
-      if (connection) await connection.rollback();
-      throw error;
-    } finally {
-      if (connection) connection.release();
-    }
+  assertNoExportDocuments: async (connection, orderId, consequence) => {
+    const [[{ n }]] = await connection.query('SELECT COUNT(*) AS n FROM export_documents WHERE order_confirmation_id = ? AND deleted_at IS NULL', [orderId]);
+    if (n > 0) throw companyScope.error(`${n} export document(s) were raised from this purchase order, so ${consequence}.`);
   },
 
   /**
-   * First-time company assignment on a legacy OC: the source inquiry must not
-   * belong to another company, and the OC's still-unassigned downstream
-   * records (POs, their inward entries, export documents) inherit the same
-   * company — deterministic, because they can only have come from this OC.
+   * First-time company assignment on a PO created before multi-company
+   * support: its order, and the order's other unassigned records (POs, their
+   * receipts, export documents), take the same company — deterministic,
+   * because they can only have come from this order.
    */
-  assignLegacyChain: async (connection, oc, companyId) => {
-    if (oc.source_inquiry_id) {
-      await companyScope.assertCompatible('inquiries', [oc.source_inquiry_id], companyId, 'The source inquiry', connection);
+  assignLegacyCompany: async (connection, orderId, companyId) => {
+    const [[order]] = await connection.query('SELECT buyer_id, source_inquiry_id FROM order_confirmations WHERE id = ? FOR UPDATE', [orderId]);
+    if (order.source_inquiry_id) {
+      await companyScope.assertCompatible('inquiries', [order.source_inquiry_id], companyId, 'The source inquiry', connection);
     }
-
-    const [pos] = await connection.query('SELECT id, supplier_id FROM purchase_orders WHERE order_confirmation_id = ?', [oc.id]);
+    await companyScope.assertCompatible('order_confirmations', [orderId], companyId, 'The order behind this purchase order', connection);
+    const [pos] = await connection.query('SELECT id, supplier_id FROM purchase_orders WHERE order_confirmation_id = ?', [orderId]);
     const poIds = pos.map((p) => p.id);
-    await companyScope.assertCompatible('purchase_orders', poIds, companyId, 'A purchase order raised from this OC', connection);
-    await companyScope.assertCompatible('suppliers', pos.map((p) => p.supplier_id), companyId, "A purchase order's supplier", connection);
-    const [eds] = await connection.query('SELECT id FROM export_documents WHERE order_confirmation_id = ?', [oc.id]);
-    await companyScope.assertCompatible('export_documents', eds.map((e) => e.id), companyId, 'An export document raised from this OC', connection);
+    await companyScope.assertCompatible('purchase_orders', poIds, companyId, 'A purchase order of the same order', connection);
+    const [items] = await connection.query('SELECT product_id FROM order_confirmation_items WHERE order_confirmation_id = ?', [orderId]);
+    await companyScope.assertLinks(companyId, {
+      buyerIds: [order.buyer_id], productIds: items.map((i) => i.product_id), supplierIds: pos.map((p) => p.supplier_id),
+    }, connection);
+    const [eds] = await connection.query('SELECT id FROM export_documents WHERE order_confirmation_id = ?', [orderId]);
+    await companyScope.assertCompatible('export_documents', eds.map((e) => e.id), companyId, 'An export document of the same order', connection);
 
-    if (poIds.length > 0) {
-      await connection.query('UPDATE purchase_orders SET company_id = ? WHERE id IN (?) AND company_id IS NULL', [companyId, poIds]);
-      await connection.query('UPDATE inward_entries SET company_id = ? WHERE purchase_order_id IN (?) AND company_id IS NULL', [companyId, poIds]);
-    }
-    await connection.query('UPDATE export_documents SET company_id = ? WHERE order_confirmation_id = ? AND company_id IS NULL', [companyId, oc.id]);
+    await connection.query('UPDATE order_confirmations SET company_id = ? WHERE id = ? AND company_id IS NULL', [companyId, orderId]);
+    await connection.query('UPDATE purchase_orders SET company_id = ? WHERE id IN (?) AND company_id IS NULL', [companyId, poIds]);
+    await connection.query('UPDATE inward_entries SET company_id = ? WHERE purchase_order_id IN (?) AND company_id IS NULL', [companyId, poIds]);
+    await connection.query('UPDATE export_documents SET company_id = ? WHERE order_confirmation_id = ? AND company_id IS NULL', [companyId, orderId]);
   },
-
-  convertFromInquiry: async (inquiryId, userId) => {
-    let connection;
-    try {
-      connection = await pool.getConnection();
-      await connection.beginTransaction();
-
-      const inquiry = await inquiryRepository.findByIdIncludingRelations(inquiryId);
-      if (!inquiry) {
-        const err = new Error('Inquiry not found.');
-        err.status = 404;
-        throw err;
-      }
-
-      const confirmedItems = (inquiry.items || []).filter(item => item.status === 'confirmed');
-      if (confirmedItems.length === 0) {
-        const err = new Error('No items are at Confirmed status yet — nothing to convert.');
-        err.status = 400;
-        throw err;
-      }
-
-      const financialYear = financialYearFor();
-      await ensureNumberSeries(connection, 'oc', 'GT/', financialYear);
-      const number = await numberSeriesService.nextNumber(connection, 'oc', financialYear);
-      
-      let buyerCode = 'NA';
-      if (inquiry.buyer_id) {
-        const buyer = await buyerRepository.findById(inquiry.buyer_id);
-        if (buyer && buyer.display_code) buyerCode = buyer.display_code;
-      }
-      
-      const oc_num = `GT/${buyerCode}/${number}/${financialYear}`;
-      const today = new Date().toISOString().split('T')[0];
-
-      const headerPayload = {
-        oc_num,
-        financial_year: financialYear,
-        mode: 'oc',
-        oc_date: today,
-        buyer_ref: inquiry.buyer_ref,
-        source_inquiry_id: inquiry.id,
-        // Inherited; NULL only when converting a legacy, unassigned inquiry.
-        company_id: inquiry.company_id,
-        buyer_id: inquiry.buyer_id,
-        category_id: inquiry.category_id,
-        document_format_id: inquiry.document_format_id,
-        agent_id: inquiry.agent_id,
-        agent_commission_type: inquiry.agent_commission_type,
-        agent_commission_value: inquiry.agent_commission_value,
-        currency_id: inquiry.currency_id,
-        delivery_details: inquiry.delivery_details,
-        packing_details: inquiry.packing_details,
-        status: 'draft',
-        created_by: userId,
-        updated_by: userId
-      };
-
-      const ocId = await orderConfirmationRepository.create(connection, headerPayload);
-
-      await orderConfirmationRepository.syncItems(connection, ocId, confirmedItems);
-
-      for (const item of confirmedItems) {
-        await connection.query(`
-          UPDATE inquiry_items SET status = 'converted_to_oc' WHERE id = ?
-        `, [item.id]);
-      }
-
-      const [[{ stillOpen }]] = await connection.query(`
-        SELECT EXISTS(
-          SELECT 1 FROM inquiry_items 
-          WHERE inquiry_id = ? AND status NOT IN ('converted_to_oc', 'lost')
-        ) as stillOpen
-      `, [inquiry.id]);
-
-      if (!stillOpen) {
-        await connection.query(`
-          UPDATE inquiries 
-          SET status = 'converted_to_oc', converted_at = NOW(), updated_by = ? 
-          WHERE id = ?
-        `, [userId, inquiry.id]);
-      }
-
-      await connection.commit();
-      return await orderConfirmationRepository.findById(ocId);
-    } catch (error) {
-      if (connection) await connection.rollback();
-      throw error;
-    } finally {
-      if (connection) connection.release();
-    }
-  },
-
-  raisePurchaseOrders: async (ocId, itemIds, userId) => {
-    let connection;
-    try {
-      connection = await pool.getConnection();
-      await connection.beginTransaction();
-
-      const oc = await orderConfirmationRepository.findById(ocId);
-      if (!oc) {
-        const err = new Error('Order Confirmation not found.');
-        err.status = 404;
-        throw err;
-      }
-      
-      if (oc.status !== 'confirmed') {
-        const err = new Error('The buyer has not confirmed this OC yet — mark it Confirmed before raising a PO.');
-        err.status = 400;
-        throw err;
-      }
-
-      if (!itemIds || itemIds.length === 0) {
-        const err = new Error('Select at least one item to raise a PO.');
-        err.status = 400;
-        throw err;
-      }
-
-      const items = await orderConfirmationRepository.getUnraisedItems(connection, ocId, itemIds);
-      if (items.length === 0) {
-        const err = new Error('Nothing to raise — the selected items have no supplier set, or are already on a PO.');
-        err.status = 400;
-        throw err;
-      }
-
-      const groupedBySupplier = {};
-      for (const item of items) {
-        if (!groupedBySupplier[item.supplier_id]) {
-          groupedBySupplier[item.supplier_id] = [];
-        }
-        groupedBySupplier[item.supplier_id].push(item);
-      }
-
-      const financialYear = financialYearFor();
-      const today = new Date().toISOString().split('T')[0];
-      const purchaseOrders = [];
-
-      for (const supplierId in groupedBySupplier) {
-        const supplierItems = groupedBySupplier[supplierId];
-        
-        await ensureNumberSeries(connection, 'po', 'GT/PO/', financialYear);
-        const number = await numberSeriesService.nextNumber(connection, 'po', financialYear);
-        const po_num = `GT/PO/${number}/${financialYear}`;
-
-        const poHeader = {
-          po_num,
-          financial_year: financialYear,
-          order_confirmation_id: oc.id,
-          company_id: oc.company_id,
-          supplier_id: supplierId,
-          po_date: today,
-          delivery_details: oc.delivery_details,
-          packing_details: oc.packing_details,
-          status: 'draft',
-          created_by: userId,
-          updated_by: userId
-        };
-
-        const poId = await purchaseOrderRepository.create(connection, poHeader);
-        
-        const formattedItems = supplierItems.map(item => {
-           return {
-             ...item,
-             order_confirmation_item_id: item.id
-           };
-        });
-
-        await purchaseOrderRepository.syncItems(connection, poId, formattedItems);
-
-
-        purchaseOrders.push({ id: poId, po_num });
-      }
-
-      await connection.commit();
-      return purchaseOrders;
-    } catch (error) {
-      if (connection) await connection.rollback();
-      throw error;
-    } finally {
-      if (connection) connection.release();
-    }
-  }
 };

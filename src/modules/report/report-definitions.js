@@ -73,7 +73,7 @@ export const REPORTS = [
     search: ['po.po_num', 's.company_name', 'pl.product_name', 'pl.item_group_code'],
     filters: [
       enumFilter('status', 'Status', 'po.status', ['draft', 'raised', 'partial', 'received', 'cancelled']),
-      enumFilter('origin', 'Origin', 'po.origin', ['order_confirmation', 'material_requirement', 'material_plan']),
+      enumFilter('origin', 'Origin', 'po.origin', ['direct', 'order_confirmation', 'material_requirement', 'material_plan']),
       supplier('po.supplier_id'),
       { name: 'brand_id', label: 'Brand', kind: 'id', column: 'bpj.brand_id', options: 'brands' },
       product('pl.product_id'),
@@ -281,7 +281,7 @@ export const REPORTS = [
   {
     key: 'orders',
     title: 'Orders / Dispatch',
-    permission: 'order-confirmation.view',
+    permission: 'purchase-order.sales',
     company: 'oc.company_id',
     base: `
       SELECT oc.id AS order_confirmation_id, oci.id AS order_confirmation_item_id, oc.company_id, ${COMPANY_COLUMNS},
@@ -312,7 +312,7 @@ export const REPORTS = [
     ],
     columns: [
       company,
-      { key: 'oc_num', label: 'Order No.', type: 'text' },
+      { key: 'oc_num', label: 'PO / Order No.', type: 'text' },
       { key: 'oc_date', label: 'Order Date', type: 'date' },
       { key: 'buyer_name', label: 'Customer', type: 'text' },
       { key: 'brand_name', label: 'Brand', type: 'text' },

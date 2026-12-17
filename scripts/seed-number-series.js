@@ -9,7 +9,7 @@ import { pool } from '../src/config/database.js';
  * financial_year) does not stop duplicates when financial_year is NULL, so
  * each row is guarded with NOT EXISTS.
  *
- * Financial-year series (inquiry, oc, po, inward, export, brand_projection...)
+ * Financial-year series (po, inward, export, brand_projection...)
  * are created on demand by their services, so they are not seeded here.
  */
 const SERIES = [
